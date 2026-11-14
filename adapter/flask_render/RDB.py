@@ -15,7 +15,7 @@ class User(db.Model):
     is_legal = db.Column(db.Boolean,nullable=True)
     deleted = db.Column(db.Boolean,nullable=False,default=False)
     last_login = db.Column(db.DateTime,nullable=False,default=datetime.now)
-    thumbnail = db.Column(db.String(DATA.THUMB_SIZE),nullable=True)
+    joindesc = db.Column(db.String(128),nullable=False,server_default="Default migration data.If the user previously exists in the table, do not remove.")
 class Article(db.Model):
     id = db.Column(db.Integer,primary_key=True)
     user = db.Column(db.Integer,db.ForeignKey('user.id'))
@@ -33,7 +33,6 @@ class Comment(db.Model):
     is_legal = db.Column(db.Boolean,nullable=True)
     deleted = db.Column(db.Boolean,nullable=False,default=False)
     date = db.Column(db.DateTime,nullable=False,index=True,default=datetime.now)
-
 class RDB(UseCase.Entity.Container):
     def __init__(self,app):
         self.app = app
@@ -42,7 +41,7 @@ class RDB(UseCase.Entity.Container):
         if type == "user":
             queryclass = User
             resclass = UseCase.User
-            fields = ["deleted","id","ident","is_admin","is_legal","last_login","username"]
+            fields = ["deleted","id","ident","is_admin","is_legal","last_login","username","joindesc"]
         elif type == "article":
             queryclass = Article
             resclass = UseCase.Article
@@ -110,8 +109,9 @@ class RDB(UseCase.Entity.Container):
                     elif sign == "gt":
                         query = query.filter(getattr(queryclass,field)>data)
             if "order_by" in fields:
-                fields["order_by"].reverse()
-                for field in fields["order_by"]:
+                t = fields["order_by"][:]
+                t.reverse()
+                for field in t:
                     base = getattr(queryclass,field)
                     if "desc" in fields and field in fields["desc"]:
                         order = base.desc()
@@ -137,10 +137,3 @@ class RDB(UseCase.Entity.Container):
         db.session.add(dbobj)
         db.session.commit()
         object.id = dbobj.id
-    def thumb(self,userid:int,thumbnail=None):
-        user = User.query.get(userid)
-        if thumbnail:
-            user.thumbnail = thumbnail
-            db.session.add(user)
-            db.session.commit()
-        return user.thumbnail

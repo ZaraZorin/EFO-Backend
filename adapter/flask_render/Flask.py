@@ -34,15 +34,25 @@ class FlaskDisplay(UseCase.Display):
         self.app.add_url_rule("/exp/",None,self.exp,methods=["GET"])
         self.app.add_url_rule("/post","post",self.post,methods=["GET","POST"])
         self.app.add_url_rule("/post/",None,self.post,methods=["GET","POST"])
+        self.app.add_url_rule("/anonymouslogin","anonymouslogin",self.anonymouslogin,methods=["GET"])
+        self.app.add_url_rule("/anonymouslogin/",None,self.anonymouslogin,methods=["GET"])
+        self.visitorcnt = 0
     def set_dist(self,dist):
         self.dist = dist
         admin = AdminBlueprint(dist)
         self.app.register_blueprint(admin.app)
     def index(self):
-        user = self.dist.get([UseCase.Entity.Reference("user","id",int(session.get("user",-1)))])[0]
-        if not user:
-            return redirect("/login/")
+        if session.get("user","") == "anonymous":
+            user = UseCase.User()
+            user.username = "Visitor"
+            user.anonymous = True
+        else:
+            user = self.dist.get([UseCase.Entity.Reference("user","id",int(session.get("user",-1)))])[0]
+            if not user:
+                return redirect("/login/")
         if request.method == "POST":
+            if user.anonymous:
+                abort(403)
             if not lin(["password","csrftoken"],request.form):
                 abort(400)
             if not chkcsrftoken(request.form.get("csrftoken")):
@@ -65,6 +75,8 @@ class FlaskDisplay(UseCase.Display):
         return render_template("index.html",user=user,csrftoken=getcsrftoken())
     def login(self):
         user = self.dist.get([UseCase.Entity.Reference("user","id",int(session.get("user",-1)))])[0]
+        if user and user.deleted:
+            user = None
         if user:
             flash("Please logout first.")
             return redirect("/")
@@ -75,20 +87,23 @@ class FlaskDisplay(UseCase.Display):
                 abort(403)
             user = self.dist.get([UseCase.Entity.Reference("user","username",request.form.get("username"))])[0]
             if user and check_password_hash(user.ident,request.form.get("password")):
-                if user.is_legal:
-                    user.logined = True
+                if user.is_legal and not user.deleted:
                     session["user"] = user.id
+                    self.visitorcnt += 1
                     return redirect("/")
                 else:
-                    flash("User has no permission to visit the website yet.")
+                    flash("User application not permitted.")
                     return redirect("/login/")
             else:
                 flash("Please check username and password.")
                 return redirect("/login/")
-        return render_template("log.html",csrftoken=getcsrftoken())
+        return render_template("log.html",csrftoken=getcsrftoken(),usercnt=self.visitorcnt+1)
     def useram(self):
         return render_template("useram.html")
     def signup(self):
+        if session.get("user","") == "anonymous":
+            session.pop("user")
+            return redirect("/signup/")
         user = self.dist.get([UseCase.Entity.Reference("user","id",int(session.get("user",-1)))])[0]
         if user:
             flash("Please logout first.")
@@ -104,6 +119,9 @@ class FlaskDisplay(UseCase.Display):
             if request.form.get("password") != request.form.get("confirm") or len(request.form.get("password")) < 8:
                 flash("Please confirm your password.")
                 return redirect("/signup/")
+            if len(request.form.get("reason","")) < 10:
+                flash("Please give a reasonable reason.")
+                return redirect("/signup/")
             user = self.dist.get([UseCase.Entity.Reference("user","username",request.form.get("username"))])[0]
             if user and not user.deleted:
                 flash("Username already in use.")
@@ -112,21 +130,30 @@ class FlaskDisplay(UseCase.Display):
                 user = UseCase.User()
                 user.username = request.form.get("username")
             user.ident = generate_password_hash(request.form.get("password"))
-            user.deleted = False
+            user.deleted = 0
             user.last_login = datetime.now()
             user.is_admin = False
             user.is_legal = None
+            user.joindesc = request.form["reason"]
             self.dist.update([user])
             flash("The form has been submitted successfully.Please try to login a few days later.")
             return redirect("/login/")
         return render_template("signup.html",csrftoken=getcsrftoken())
     def logout(self):
-        session.pop("user")
+        try:
+            session.pop("user")
+        except:
+            flash("Please login first.")
         return redirect("/login/")
     def dtexp(self):
-        user = self.dist.get([UseCase.Entity.Reference("user","id",int(session.get("user",-1)))])[0]
-        if not user:
-            return redirect("/login/")
+        if session.get("user","") == "anonymous":
+            user = UseCase.User()
+            user.username = "Visitor"
+            user.anonymous = True
+        else:
+            user = self.dist.get([UseCase.Entity.Reference("user","id",int(session.get("user",-1)))])[0]
+            if not user:
+                return redirect("/login/")
         try:
             id = int(request.args.get("id"))
         except ValueError:
@@ -137,6 +164,8 @@ class FlaskDisplay(UseCase.Display):
         if not article.is_legal:
             abort(403)
         if request.method == "POST":
+            if user.anonymous:
+                abort(403)
             if not lin(["text","csrftoken"],request.form):
                 abort(400)
             if not request.form.get("text"):
@@ -145,6 +174,8 @@ class FlaskDisplay(UseCase.Display):
                 abort(403)
             comment = UseCase.Comment()
             comment.container = self.dist.containter
+            if user.is_admin:
+                comment.is_legal = True
             comment.create(user,article,request.form.get("text"))
             flash("Comment submitted successfully.It will be displayed after check.")
             return redirect("/dtexp/?id=" + str(id))
@@ -159,11 +190,16 @@ class FlaskDisplay(UseCase.Display):
                 comment = CommentDTO()
                 comment.extract(dbcomment,dbcomment_user)
                 comments.append(comment)
-            return render_template("dtexp.html",detail=det,comments=comments,csrftoken=getcsrftoken())
+            return render_template("dtexp.html",detail=det,comments=comments,csrftoken=getcsrftoken(),anonymous=user.anonymous)
     def exp(self):
-        user = self.dist.get([UseCase.Entity.Reference("user","id",int(session.get("user",-1)))])[0]
-        if not user:
-            return redirect("/login/")
+        if session.get("user","") == "anonymous":
+            user = UseCase.User()
+            user.username = "Visitor"
+            user.anonymous = True
+        else:
+            user = self.dist.get([UseCase.Entity.Reference("user","id",int(session.get("user",-1)))])[0]
+            if not user:
+                return redirect("/login/")
         try:
             headless = int(request.args.get("headless",0))
             lo_id = int(request.args.get("lo_id",2147483647))
@@ -171,21 +207,28 @@ class FlaskDisplay(UseCase.Display):
             abort(400)
         articles = self.dist.search("article",is_legal=True,deleted=False,ieq=[("id","le",lo_id)],order_by=["date"],desc=["date"],limit=10)
         dtos = []
-        lo_id = 2147493647
+        lo_id = 2147483647
         for article in articles:
             lo_id = min(lo_id,article.id)
             auser = self.dist.get([article.user])[0]
             dto = ArticleDTO()
             dto.extract(article,auser)
-            dto.score(self.dist.score(article,user.thumb()))
+            if user.anonymous:
+                dto.score(-0.1)
+            else:
+                dto.score(self.dist.score(article.id,user.id))
             dtos.append(dto)
-        if lo_id == 2147493647:
+        if lo_id == 2147483647:
             lo_id = -1
         return render_template("exp.html",articles=dtos,headless=headless,lo_id=lo_id)
     def post(self):
-        user = self.dist.get([UseCase.Entity.Reference("user","id",int(session.get("user",-1)))])[0]
-        if not user:
-            return redirect("/login/")
+        if session.get("user","") == "anonymous":
+            flash("Anonymous user cannot post.")
+            return redirect("/")
+        else:
+            user = self.dist.get([UseCase.Entity.Reference("user","id",int(session.get("user",-1)))])[0]
+            if not user:
+                return redirect("/login/")
         if request.method == "POST":
             if not lin(["category","type","csrftoken"],request.form):
                 abort(400)
@@ -199,7 +242,10 @@ class FlaskDisplay(UseCase.Display):
                 if not request.form.get("type") in request.files:
                     abort(400)
                 filename = randfilename()
-                request.files.get(request.form.get("type")).save(filename)
+                file = request.files.get(request.form.get("type"))
+                if not file.filename:
+                    abort(400)
+                file.save(filename)
                 if request.form.get("type") == "image":
                     content = f"""<img src="/{filename}"/>"""
                 elif request.form.get("type") == "video":
@@ -216,9 +262,15 @@ class FlaskDisplay(UseCase.Display):
             article.user = UseCase.Entity.Reference("user","id",user.id)
             article.deleted = 0
             article.title = "Untitled"
+            if user.is_admin:
+                article.is_legal = True
             self.dist.create([article])
             return redirect("/exp/")
         return render_template("post.html",csrftoken=getcsrftoken())
+    def anonymouslogin(self):
+        self.visitorcnt += 1
+        session["user"] = "anonymous"
+        return redirect("/")
     def run(self):
         self.app.run(GENERAL.APP_HOST,GENERAL.APP_PORT,GENERAL.APP_DEBUG)
 class AdminBlueprint(UseCase.Display):
@@ -228,10 +280,12 @@ class AdminBlueprint(UseCase.Display):
         self.app.add_url_rule("/","index",self.index,methods=["GET"])
         self.app.add_url_rule("/review/<type>","review",self.review,methods=["GET","POST"])
         self.app.add_url_rule("/review/<type>/",None,self.review,methods=["GET","POST"])
-        self.app.add_url_rule("/modify","modify",self.modify,methods=["GET"])
-        self.app.add_url_rule("/modify/",None,self.modify,methods=["GET"])
+        # self.app.add_url_rule("/modify","modify",self.modify,methods=["GET"])
+        # self.app.add_url_rule("/modify/",None,self.modify,methods=["GET"])
         self.dist = dist
     def index(self):
+        if session.get("user","") == "anonymous":
+            abort(403)
         user = self.dist.get([UseCase.Entity.Reference("user","id",int(session.get("user",-1)))])[0]
         if not user:
             return redirect("/login/")
@@ -239,6 +293,8 @@ class AdminBlueprint(UseCase.Display):
             abort(403)
         return render_template("admin/index.html",user=user,version=GENERAL.APP_VERSION)
     def review(self,type):
+        if session.get("user","") == "anonymous":
+            abort(403)
         user = self.dist.get([UseCase.Entity.Reference("user","id",int(session.get("user",-1)))])[0]
         if not user:
             return redirect("/login/")
@@ -271,7 +327,7 @@ class AdminBlueprint(UseCase.Display):
             return redirect("/admin/")
         object = object[0]
         if type == "user":
-            data = object.thumbnail
+            data = object.joindesc
         elif type == "article":
             dto = ArticleDTO()
             dto.extract(object,None)
@@ -281,6 +337,8 @@ class AdminBlueprint(UseCase.Display):
         links = externallinks(data)
         return render_template("admin/review.html",user=user,data=data,id=object.id,csrftoken=getcsrftoken(),links=links,version=GENERAL.APP_VERSION)
     def modify(self):
+        if session.get("user","") == "anonymous":
+            abort(403)
         user = self.dist.get([UseCase.Entity.Reference("user","id",int(session.get("user",-1)))])[0]
         if not user:
             return redirect("/login/")

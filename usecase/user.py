@@ -4,6 +4,7 @@ from usecase.lib import modify
 class User(Entity.User):
     container:Entity.Container = None
     ident = None
+    joindesc = None
     def create(self,username,identification,login):
         self.username = username
         self.ident = identification
@@ -15,7 +16,3 @@ class User(Entity.User):
         if not self.is_admin or not self.is_legal:
             return
         modify(collections,operation,self.container)
-    def thumb(self,thumb=None):
-        if hasattr(self.container,"thumb"):
-            return self.container.thumb(self.id,thumb)
-        return None
